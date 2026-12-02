@@ -1,0 +1,109 @@
+diff --git a/module/codec/src/codec/wuffs/wuffs_module.cc b/module/codec/src/codec/wuffs/wuffs_module.cc
+index fd0a9de..f099dd5 100644
+--- a/module/codec/src/codec/wuffs/wuffs_module.cc
++++ b/module/codec/src/codec/wuffs/wuffs_module.cc
+@@ -2,7 +2,9 @@
+ // Licensed under the Apache License Version 2.0 that can be found in the
+ // LICENSE file in the root directory of this source tree.
+ 
+-#define WUFFS_IMPLEMENTATION  // implementation in this source file
++// WUFFS_IMPLEMENTATION is defined in the main wuffs target (//third_party/wuffs)
++// to avoid duplicate symbols when linking with skia's wuffs.
++// Do NOT define WUFFS_IMPLEMENTATION here.
+ 
+ // after wuffs macros
+ #include "src/codec/wuffs/wuffs_module.hpp"
+diff --git a/module/codec/src/codec/wuffs/wuffs_module.hpp b/module/codec/src/codec/wuffs/wuffs_module.hpp
+index 79f734f..db8f803 100644
+--- a/module/codec/src/codec/wuffs/wuffs_module.hpp
++++ b/module/codec/src/codec/wuffs/wuffs_module.hpp
+@@ -11,6 +11,9 @@
+ #define WUFFS_BASE__HAVE_UNIQUE_PTR  // use std::unique_ptr
+ #include "wuffs-v0.3.c"              // NOLINT
+ 
++// Note: WUFFS_IMPLEMENTATION is defined in the main wuffs target
++// to avoid duplicate symbols when linking with skia's wuffs
++
+ namespace skity {
+ 
+ using WuffsImageDecoder = wuffs_base__image_decoder::unique_ptr;
+diff --git a/src/base/unique_fd.hpp b/src/base/unique_fd.hpp
+index 1e98584..c4737d5 100644
+--- a/src/base/unique_fd.hpp
++++ b/src/base/unique_fd.hpp
+@@ -16,6 +16,7 @@
+ #include <map>
+ #include <mutex>
+ #include <optional>
++#include <string>
+ #else  // SKITY_WIN
+ #include <dirent.h>
+ #include <unistd.h>
+diff --git a/src/render/sw/sw_canvas.cc b/src/render/sw/sw_canvas.cc
+index 9a24e87..3b7c429 100644
+--- a/src/render/sw/sw_canvas.cc
++++ b/src/render/sw/sw_canvas.cc
+@@ -610,8 +610,16 @@ void SWCanvas::FillGlyphs(uint32_t count, const GlyphID* glyphs,
+                       nullptr);
+     } else {
+       SWRaster raster;
+-
+-      raster.RastePath(path, CurrentTransform() * transform);
++      // Match the bitmap text renderer's device-space baseline snapping.
++      // Snapping before the canvas transform would introduce a scale-dependent
++      // offset, especially at fractional desktop scales.
++      const Vec2 position{position_x[k], position_y[k]};
++      Vec2 device_position;
++      CurrentTransform().MapPoints(&device_position, &position, 1);
++      auto snap = Matrix::Translate(
++          std::floor(device_position.x + 0.5f) - device_position.x,
++          std::floor(device_position.y + 0.5f) - device_position.y);
++      raster.RastePath(path, snap * CurrentTransform() * transform);
+ 
+       DoBrush(raster, paint, false);
+     }
+diff --git a/src/render/sw/sw_render_target.cc b/src/render/sw/sw_render_target.cc
+index 8e18ea0..bd2a6f8 100644
+--- a/src/render/sw/sw_render_target.cc
++++ b/src/render/sw/sw_render_target.cc
+@@ -42,7 +42,8 @@ void SWRenderTarget::BlendPixel(uint32_t x, uint32_t y, Color4f color,
+ void SWRenderTarget::BlendPixelH(uint32_t x, uint32_t y, PMColor* pm_colors,
+                                  uint32_t len, BlendMode blend) {
+ #ifdef SKITY_ARM_NEON
+-  if (bitmap_->GetAlphaType() == AlphaType::kPremul_AlphaType &&
++  if (bitmap_->GetColorType() == ColorType::kRGBA &&
++      bitmap_->GetAlphaType() == AlphaType::kPremul_AlphaType &&
+       blend != BlendMode::kSoftLight) {
+     BlendPixelNeon(x, y, pm_colors, len, blend);
+     return;
+@@ -57,7 +58,8 @@ void SWRenderTarget::BlendPixelH(uint32_t x, uint32_t y, PMColor* pm_colors,
+ void SWRenderTarget::BlendPixelH(uint32_t x, uint32_t y, PMColor pm_color,
+                                  uint32_t len, BlendMode blend) {
+ #ifdef SKITY_ARM_NEON
+-  if (bitmap_->GetAlphaType() == AlphaType::kPremul_AlphaType &&
++  if (bitmap_->GetColorType() == ColorType::kRGBA &&
++      bitmap_->GetAlphaType() == AlphaType::kPremul_AlphaType &&
+       blend != BlendMode::kSoftLight) {
+     BlendPixelNeon(x, y, pm_color, len, blend);
+     return;
+diff --git a/test/ut/render/sw_canvas_test.cc b/test/ut/render/sw_canvas_test.cc
+index 083c59f..ccd7e86 100644
+--- a/test/ut/render/sw_canvas_test.cc
++++ b/test/ut/render/sw_canvas_test.cc
+@@ -84,3 +84,16 @@ TEST(SWCanvas, StrokeThenFillDrawsFillAfterStroke) {
+   EXPECT_EQ(bitmap.GetPixel(12, 20), skity::Color_WHITE);
+   EXPECT_EQ(bitmap.GetPixel(7, 20), skity::Color_RED);
+ }
++
++TEST(SWCanvas, PremultipliedSurfaceHonorsChannelOrder) {
++  for (auto type : {skity::ColorType::kRGBA, skity::ColorType::kBGRA}) {
++    SCOPED_TRACE(static_cast<int>(type));
++    skity::Bitmap bitmap(8, 8, skity::AlphaType::kPremul_AlphaType, type);
++    auto canvas = skity::Canvas::MakeSoftwareCanvas(&bitmap);
++    skity::Paint paint;
++    paint.SetColor(skity::ColorSetARGB(255, 36, 105, 222));
++    canvas->DrawRect(skity::Rect::MakeWH(8, 8), paint);
++    canvas->Flush();
++    EXPECT_EQ(bitmap.GetPixel(4, 4), skity::ColorSetARGB(255, 36, 105, 222));
++  }
++}

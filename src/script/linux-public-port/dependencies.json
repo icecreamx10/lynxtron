@@ -1,0 +1,156 @@
+[
+  {
+    "path": "third_party/boringssl/src",
+    "url": "https://github.com/google/boringssl.git",
+    "commit": "71147d3763466094df692df97afef42e4ce26a4f",
+    "patches": []
+  },
+  {
+    "path": "third_party/httplib",
+    "url": "https://github.com/yhirose/cpp-httplib.git",
+    "commit": "ea850cbfa74e2dff228c49bf94542ce5331d73b5",
+    "patches": [
+      "lynx/patches/httplib/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/freetype2",
+    "url": "https://github.com/freetype/freetype.git",
+    "commit": "42608f77f20749dd6ddc9e0536788eaad70ea4b5",
+    "patches": [
+      "lynx/patches/freetype2/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/harfbuzz",
+    "url": "https://github.com/harfbuzz/harfbuzz.git",
+    "commit": "05ef75c55340400d4b318bd24d742653bbf825d9",
+    "patches": [
+      "lynx/patches/harfbuzz/*.patch"
+    ]
+  },
+  {
+    "path": "lynx/third_party/quickjs/src",
+    "url": "https://github.com/lynx-family/primjs.git",
+    "commit": "46ad1005ab517638f980c0cb44294722c7a5d853",
+    "patches": []
+  },
+  {
+    "path": "third_party/libpng",
+    "url": "https://flutter.googlesource.com/third_party/libpng.git",
+    "commit": "f46faec244dbda5f1d2a5bc370cf83125d6ffab1",
+    "patches": [
+      "lynx/patches/libpng/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/modp_b64",
+    "url": "https://chromium.googlesource.com/chromium/src/third_party/modp_b64",
+    "commit": "50685101d51ef9aabbd60c94f52d9e026d39c509",
+    "patches": [
+      "lynx/patches/modp_b64/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/expat",
+    "url": "https://flutter.googlesource.com/third_party/expat.git",
+    "commit": "1441fc5252746e53b285d15be7e65e4cd74d97eb",
+    "patches": [
+      "lynx/patches/expat/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/glfw",
+    "url": "https://fuchsia.googlesource.com/third_party/glfw.git",
+    "commit": "412fdb06bb5d1ddc6ba20e0c9a209771c877a3cc",
+    "patches": []
+  },
+  {
+    "path": "third_party/libjpeg-turbo",
+    "url": "https://flutter.googlesource.com/third_party/libjpeg-turbo",
+    "commit": "0fb821f3b2e570b2783a94ccd9a2fb1f4916ae9f",
+    "patches": [
+      "lynx/patches/libjpeg-turbo/*.patch"
+    ]
+  },
+  {
+    "path": "third_party/libwebp",
+    "url": "https://chromium.googlesource.com/webm/libwebp.git",
+    "commit": "35e197bdb7ec2b40768af4e4a6f0b71bb7b95bbc",
+    "patches": []
+  },
+  {
+    "path": "third_party/wuffs",
+    "url": "https://skia.googlesource.com/external/github.com/google/wuffs.git",
+    "commit": "c86add25f790360f0aca026c4f1c2c4e2d12408d",
+    "patches": []
+  },
+  {
+    "path": "lynx/clay/third_party/glm",
+    "url": "https://github.com/g-truc/glm.git",
+    "commit": "0af55ccecd98d4e5a8d1fad7de25ba429d60e863",
+    "patches": []
+  },
+  {
+    "path": "third_party/textlayout",
+    "url": "https://github.com/lynx-family/lynx-textra.git",
+    "commit": "14a7c148b59fc44505a9e871c6f90eeeed065054",
+    "patches": [
+      "src/script/linux-public-port/patches/textra-linux.patch"
+    ]
+  },
+  {
+    "path": "testing",
+    "url": "https://chromium.googlesource.com/chromium/src/testing.git",
+    "commit": "4ba43a16dce6d48bda21a2192657c1b73c381b3d"
+  },
+  {
+    "path": "third_party/googletest/src",
+    "url": "https://github.com/google/googletest.git",
+    "commit": "7c3b4d54e3294990d9c3de583fccff97116efb6b"
+  },
+  {
+    "path": "lynx/build",
+    "url": "https://github.com/lynx-family/buildroot.git",
+    "commit": "0d76bc8f966dbc64c69e310346ae5a4bd492570d"
+  },
+  {
+    "path": "tools_shared",
+    "url": "https://github.com/lynx-family/tools-shared.git",
+    "commit": "99c58ed78f15f0d29fae10b4ee74dfc71f1001a1"
+  },
+  {
+    "path": "buildtools",
+    "url": "https://chromium.googlesource.com/chromium/src/buildtools.git",
+    "commit": "460cef8967904d3a5fcfad728eb33db0c3a7da70"
+  },
+  {
+    "path": "build",
+    "url": "https://chromium.googlesource.com/chromium/src/build.git",
+    "commit": "5bb4abc6c9696e47a38e64ebc96451400037b3dc"
+  },
+  {
+    "path": "third_party/ServalKit",
+    "url": "https://github.com/lynx-family/serval-kit.git",
+    "commit": "e30f2d087bc71587c1c03aba2b0be40d5da5412b"
+  },
+  {
+    "path": "third_party/compiler-rt/src",
+    "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/compiler-rt.git",
+    "commit": "4b7737323cd4916a55a1a234168eeec9bc51db04"
+  },
+  {
+    "path": "third_party/llvm-libc/src",
+    "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libc.git",
+    "commit": "6f9300acc74ac52d909e21b6d8bf2355fe6c78a7"
+  },
+  {
+    "path": "third_party/skity",
+    "url": "https://github.com/lynx-family/skity.git",
+    "commit": "d68693d19457fed75ceb8584a66417361e9cc00c",
+    "patches": [
+      "src/script/linux-public-port/patches/skity-cache.patch"
+    ],
+    "provenance": "VM cache compared with public reference; source delta preserved, generated GN/dependency layout excluded"
+  }
+]

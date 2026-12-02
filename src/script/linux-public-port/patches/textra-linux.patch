@@ -1,0 +1,168 @@
+diff --git a/public/textra/text_line.h b/public/textra/text_line.h
+index d659ec0..820ccf2 100644
+--- a/public/textra/text_line.h
++++ b/public/textra/text_line.h
+@@ -8,6 +8,8 @@
+ #include <textra/paragraph.h>
+ 
+ #include <limits>
++#include <utility>
++#include <vector>
+ 
+ namespace ttoffice {
+ namespace tttext {
+@@ -86,6 +88,13 @@ class L_EXPORT TextLine {
+    * @param end_char_pos paragraph text offset index
+    * @param bounding_rect return value, [left, top, width, height]
+    */
++  // Half-open paragraph scalar ranges sharing one shaped glyph cluster.
++  // Empty means this backend does not expose shaping clusters. These are not
++  // Unicode grapheme boundaries: a font ligature may span several graphemes.
++  virtual std::vector<std::pair<CharPos, CharPos>> GetShapingClusters() const {
++    return {};
++  }
++
+   virtual void GetBoundingRectByCharRange(float bounding_rect[4],
+                                           CharPos start_char_pos,
+                                           CharPos end_char_pos) const = 0;
+diff --git a/src/textlayout/shape_cache.h b/src/textlayout/shape_cache.h
+index 18caa34..a4d96e4 100644
+--- a/src/textlayout/shape_cache.h
++++ b/src/textlayout/shape_cache.h
+@@ -67,6 +67,14 @@ class ShapeResultPiece {
+     auto idx = glyph_idx + result_->CharToGlyph(start_char_pos_);
+     return result_->GlyphToChar(idx) - start_char_pos_;
+   }
++  // Compare actual shaping identity across slices of the same ShapeResult.
++  bool SharesGlyphWith(const ShapeResultPiece& other, uint32_t char_index,
++                       uint32_t other_char_index) const {
++    return result_ && result_ == other.result_ && char_index < CharCount() &&
++           other_char_index < other.CharCount() &&
++           result_->CharToGlyph(start_char_pos_ + char_index) ==
++               result_->CharToGlyph(other.start_char_pos_ + other_char_index);
++  }
+   bool IsRTL() const { return result_->IsRTL(); }
+ 
+   float MeasureWidth(uint32_t start_char, uint32_t char_count,
+diff --git a/src/textlayout/text_line_impl.cc b/src/textlayout/text_line_impl.cc
+index c8a2e28..5e30a43 100644
+--- a/src/textlayout/text_line_impl.cc
++++ b/src/textlayout/text_line_impl.cc
+@@ -168,32 +168,27 @@ void TextLineImpl::CreateDrawerPiece() {
+ }
+ 
+ void TextLineImpl::TrimTailSpace() {
+-  auto last = drawer_list_.rbegin();
+-  while (last != drawer_list_.rend()) {
+-    auto& drawer = *last;
+-    if (drawer->GetRun()->IsGhostRun()) {
+-      break;
+-    }
+-    auto start_char_index = drawer->GetStartCharPosInParagraph();
+-    auto last_char_index = drawer->GetEndCharPosInParagraph();
+-    auto content = paragraph_->GetContent();
+-    while (last_char_index > start_char_index) {
+-      if (!base::IsSpaceChar(content.GetUnicode(last_char_index - 1))) {
+-        break;
+-      }
+-      drawer->RemoveLastChar(1);
+-      last_char_index--;
+-    }
+-    if (last_char_index == start_char_index) {
+-      TTASSERT(drawer->GetStartCharPosInParagraph() ==
+-               drawer->GetEndCharPosInParagraph());
+-      ++last;
+-      continue;
++  // Drawers are ordered visually. A visually last RTL drawer can end with a
++  // logical space in the middle of the line (for example before an LTR number).
++  // Find the actual logical suffix first, then trim its intersections only.
++  auto trim_end = GetEndCharPos();
++  const auto content = paragraph_->GetContent();
++  while (trim_end > GetStartCharPos() &&
++         base::IsSpaceChar(content.GetUnicode(trim_end - 1))) {
++    --trim_end;
++  }
++  for (auto it = drawer_list_.begin(); it != drawer_list_.end();) {
++    auto& drawer = *it;
++    const auto start = drawer->GetStartCharPosInParagraph();
++    const auto end = drawer->GetEndCharPosInParagraph();
++    if (drawer->GetRun()->IsGhostRun() || end <= trim_end) {
++      ++it;
++    } else if (start >= trim_end) {
++      it = drawer_list_.erase(it);
++    } else {
++      drawer->RemoveLastChar(end - trim_end);
++      ++it;
+     }
+-    break;
+-  }
+-  if (last != drawer_list_.rend()) {
+-    drawer_list_.erase(last.base(), drawer_list_.end());
+   }
+ }
+ 
+@@ -484,6 +479,52 @@ void TextLineImpl::StripByEllipsis(const char32_t* ellipsis) {
+   }
+ }
+ 
++std::vector<std::pair<CharPos, CharPos>> TextLineImpl::GetShapingClusters() const {
++  struct Span {
++    CharPos start, end;
++    const BaseRun* run;
++  };
++  std::vector<Span> spans;
++  for (const auto& drawer : drawer_list_) {
++    const auto* run = drawer->GetRun();
++    if (run->IsGhostRun()) continue;
++    const auto first = drawer->GetStartCharPosInParagraph();
++    const auto last = drawer->GetEndCharPosInParagraph();
++    for (auto start = first; start < last;) {
++      auto end = start + 1;
++      // Control/object runs have no shaping result. Do not absorb them into a
++      // neighboring glyph merely because their advance is zero.
++      if (run->IsTextRun() && run->shape_result_.Valid()) {
++        const auto glyph = run->shape_result_.CharToGlyph(start - run->GetStartCharPos());
++        while (end < last && run->shape_result_.CharToGlyph(end - run->GetStartCharPos()) == glyph) ++end;
++      }
++      spans.push_back({start, end, run});
++      start = end;
++    }
++  }
++  // Drawers are in visual order, while callers index logical paragraph text.
++  std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
++    return a.start < b.start || (a.start == b.start && a.end < b.end);
++  });
++  std::vector<std::pair<CharPos, CharPos>> result;
++  const BaseRun* previous = nullptr;
++  for (const auto& span : spans) {
++    if (!result.empty() && result.back().first == span.start &&
++        result.back().second == span.end) continue;
++    if (previous && result.back().second == span.start &&
++        previous->IsTextRun() && span.run->IsTextRun() &&
++        previous->shape_result_.SharesGlyphWith(span.run->shape_result_,
++            result.back().second - 1 - previous->GetStartCharPos(),
++            span.start - span.run->GetStartCharPos())) {
++      result.back().second = span.end;
++    } else {
++      result.emplace_back(span.start, span.end);
++    }
++    previous = span.run;
++  }
++  return result;
++}
++
+ void TextLineImpl::GetBoundingRectByCharRange(float bounding_rect[4],
+                                               CharPos start_char_pos,
+                                               CharPos end_char_pos) const {
+diff --git a/src/textlayout/text_line_impl.h b/src/textlayout/text_line_impl.h
+index 5b9ee2b..f7f68d1 100644
+--- a/src/textlayout/text_line_impl.h
++++ b/src/textlayout/text_line_impl.h
+@@ -86,6 +86,7 @@ class TextLineImpl : public TextLine {
+   TTStringPiece GetText() const;
+ 
+  public:
++  std::vector<std::pair<CharPos, CharPos>> GetShapingClusters() const override;
+   void GetBoundingRectByCharRange(float bounding_rect[4],
+                                   CharPos start_char_pos,
+                                   CharPos end_char_pos) const override;

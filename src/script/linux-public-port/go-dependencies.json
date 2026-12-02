@@ -1,0 +1,94 @@
+[
+  {
+    "path": "third_party/ced/src",
+    "url": "https://chromium.googlesource.com/external/github.com/google/compact_enc_det/+archive/ba412eaaacd3186085babcd901679a48863c7dd5.tar.gz",
+    "revision": "ba412eaaacd3186085babcd901679a48863c7dd5",
+    "archive_sha256": "3bf30a9cad13253480370b5eb30ae10416bcc3a46f94eec8480196eba438d011"
+  },
+  {
+    "path": "third_party/re2/src",
+    "url": "https://chromium.googlesource.com/external/github.com/google/re2/+archive/6569a9a3df256f4c0c3813cb8ee2f8eef6e2c1fb.tar.gz",
+    "revision": "6569a9a3df256f4c0c3813cb8ee2f8eef6e2c1fb",
+    "archive_sha256": "32be84358c57c4d656d31d1dd5f31540954653e5090bb89e98d7797c58db60d6"
+  },
+  {
+    "path": "third_party/highway/src",
+    "url": "https://chromium.googlesource.com/external/github.com/google/highway/+archive/00fe003dac355b979f36157f9407c7c46448958e.tar.gz",
+    "revision": "00fe003dac355b979f36157f9407c7c46448958e",
+    "archive_sha256": "606efee6ce08d17f6dab729cc2227406176df22bad38df4436409e6a8dd17bec"
+  },
+  {
+    "path": "third_party/zstd/src",
+    "url": "https://chromium.googlesource.com/external/github.com/facebook/zstd/+archive/e128976193546dceb24249206a02ff8f444f7120.tar.gz",
+    "revision": "e128976193546dceb24249206a02ff8f444f7120",
+    "archive_sha256": "d9fb70359cedf2c51ca0a99de096c79ddff7337c83c7e61fd12374bcf33da983"
+  },
+  {
+    "path": "tools/v8_context_snapshot",
+    "url": "https://chromium.googlesource.com/chromium/src/tools/+archive/979ea287cf0943e39dd22ff16c294fc9b3a01067/v8_context_snapshot.tar.gz",
+    "revision": "979ea287cf0943e39dd22ff16c294fc9b3a01067",
+    "archive_sha256": "aeda52a381c39a062100a716df2b0a59ce66e594367d911aaa141e39c5d917f2"
+  },
+  {
+    "path": "tools/grit",
+    "url": "https://chromium.googlesource.com/chromium/src/tools/+archive/979ea287cf0943e39dd22ff16c294fc9b3a01067/grit.tar.gz",
+    "revision": "979ea287cf0943e39dd22ff16c294fc9b3a01067",
+    "archive_sha256": "a7dc8e6475a37dda3170cb2b0af42016bca75a8b4be9aab787ef3b42bedca8e2"
+  },
+  {
+    "path": "tools/protoc_wrapper",
+    "url": "https://chromium.googlesource.com/chromium/src/tools/+archive/979ea287cf0943e39dd22ff16c294fc9b3a01067/protoc_wrapper.tar.gz",
+    "revision": "979ea287cf0943e39dd22ff16c294fc9b3a01067",
+    "archive_sha256": "6393e3e37171294eeb3daf4ace9238e470668c0c42962b3d0565d66153f920eb"
+  },
+  {
+    "path": "third_party/rust",
+    "url": "https://chromium.googlesource.com/chromium/src/third_party/rust.git",
+    "revision": "88f2fff708fb2748ecd986dff52001fe554bee8b"
+  },
+  {
+    "path": "third_party/gtk4scintilla",
+    "url": "https://github.com/xuges/Gtk4Scintilla.git",
+    "revision": "7723bf6719a52b86501e8edbd550dec9901e6add"
+  },
+  {
+    "path": "url",
+    "url": "https://chromium.googlesource.com/chromium/src/url.git",
+    "revision": "e93dc734ccd3f4a5b1f554121697749018b61f36"
+  },
+  {
+    "path": "crypto",
+    "url": "https://chromium.googlesource.com/chromium/src/crypto.git",
+    "revision": "e023bab238d9800a0f59ee3ca5a527c5e93577a3"
+  },
+  {
+    "path": "third_party/fp16/src",
+    "url": "https://chromium.googlesource.com/external/github.com/Maratyszcza/FP16/+archive/b3720617faf1a4581ed7e6787cc51722ec7751f0.tar.gz",
+    "revision": "b3720617faf1a4581ed7e6787cc51722ec7751f0",
+    "archive_sha256": "94ca75b14738a89e3a6a63946e51095c2751aded14be5d398b95e8c32f8c157f"
+  },
+  {
+    "path": "third_party/lss",
+    "url": "https://chromium.googlesource.com/linux-syscall-support/+archive/9719c1e1e676814c456b55f5f070eabad6709d31.tar.gz",
+    "revision": "9719c1e1e676814c456b55f5f070eabad6709d31",
+    "archive_sha256": "18c3c8b40b4422746cc0bdce8d5a37aad13dce8660364cca3348c4d0171998ab"
+  },
+  {
+    "path": "base/test",
+    "url": "https://chromium.googlesource.com/chromium/src/base/+archive/94e25914771ed7d72590c5a7b75dcf0a8e7ac9bd/test.tar.gz",
+    "revision": "94e25914771ed7d72590c5a7b75dcf0a8e7ac9bd",
+    "archive_sha256": "5f539601acd391913f1a2a2d34b2c9378ba26fa07b57fdbf087f684dae241969"
+  },
+  {
+    "path": "third_party/dragonbox/src",
+    "url": "https://chromium.googlesource.com/external/github.com/jk-jeon/dragonbox/+archive/6c7c925b571d54486b9ffae8d9d18a822801cbda.tar.gz",
+    "revision": "6c7c925b571d54486b9ffae8d9d18a822801cbda",
+    "archive_sha256": "40cfdd780083a15870355c9315ac6602d2b24a697ab4bc6caae04887d70372bb"
+  },
+  {
+    "path": "third_party/fast_float/src",
+    "url": "https://chromium.googlesource.com/external/github.com/fastfloat/fast_float/+archive/cb1d42aaa1e14b09e1452cfdef373d051b8c02a4.tar.gz",
+    "revision": "cb1d42aaa1e14b09e1452cfdef373d051b8c02a4",
+    "archive_sha256": "2cb4164166fe7d7029fe57e5530380058f554d52e62a917e5c231b49e81ce619"
+  }
+]

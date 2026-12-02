@@ -1,0 +1,19 @@
+--- a/tools/generate_config_gypi.py
++++ b/tools/generate_config_gypi.py
+@@ -29,8 +29,14 @@
+ 
+ def get_gn_config(out_dir):
+   # Read args from GN configurations.
+-  gn_args = subprocess.check_output(
+-      [GN, 'args', '--list', '--short', '-C', out_dir])
++  command = [GN, 'args', '--list', '--short', '-C', out_dir]
++  # Embedded app builds can generate a filtered graph without test sources.
++  # Query the same graph when deriving Node's process.config variables.
++  for flag, variable in [('root-target', 'GN_ROOT_TARGET'),
++                         ('root-pattern', 'GN_ROOT_PATTERN')]:
++    if os.environ.get(variable):
++      command.append('--%s=%s' % (flag, os.environ[variable]))
++  gn_args = subprocess.check_output(command)
+   config = dict(re.findall(GN_RE, gn_args.decode()))
+   # Get napi_build_version from Node, which is not part of GN args.
+   config['napi_build_version'] = getnapibuildversion.get_napi_version()
