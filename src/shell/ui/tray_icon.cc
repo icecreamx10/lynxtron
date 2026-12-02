@@ -15,6 +15,10 @@
 #include "tray_icon_win.h"
 #endif
 
+#if BUILDFLAG(IS_LINUX) && defined(LYNXTRON_USE_GTK4) && LYNXTRON_USE_GTK4
+#include "tray_icon_linux.h"
+#endif
+
 namespace lynxtron {
 
 std::unique_ptr<TrayIcon> TrayIcon::Create(TrayIconObserver* observer,
@@ -23,6 +27,8 @@ std::unique_ptr<TrayIcon> TrayIcon::Create(TrayIconObserver* observer,
   return std::make_unique<TrayIconMac>(observer, guid);
 #elif BUILDFLAG(IS_WIN)
   return std::make_unique<TrayIconWin>(observer, guid);
+#elif BUILDFLAG(IS_LINUX) && defined(LYNXTRON_USE_GTK4) && LYNXTRON_USE_GTK4
+  return std::make_unique<TrayIconLinux>(observer, guid);
 #else
   return nullptr;
 #endif

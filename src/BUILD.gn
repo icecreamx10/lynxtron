@@ -766,6 +766,8 @@ source_set("lynxtron_lib") {
         "shell/app/icon_manager_gtk4_linux.cc",
         "shell/common/linux_desktop_gtk4.cc",
         "shell/common/linux_screen_gtk4.cc",
+        "shell/ui/tray_icon_linux.cc",
+        "shell/ui/tray_icon_linux.h",
       ]
     } else {
       sources += [
