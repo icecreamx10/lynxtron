@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include "base/check.h"
 #include "base/logging.h"
 #include "shell/api/api_native_image.h"
+#include "shell/app/application.h"
 #include "shell/app/native_window.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/linux_desktop.h"
@@ -170,6 +172,7 @@ class NativeWindowLinux : public NativeWindow {
   }
 
   ~NativeWindowLinux() override {
+    ClearProgressBar();
     ClearBackgroundCssProvider();
     if (frame_clock_) {
       g_signal_handlers_disconnect_by_data(frame_clock_, this);
@@ -190,6 +193,7 @@ class NativeWindowLinux : public NativeWindow {
   }
   void CloseImmediately() override {
     if (!widget_ || IsClosed()) return;
+    ClearProgressBar();
     ClearBackgroundCssProvider();
     auto* widget = widget_;
     widget_ = nullptr;
@@ -491,7 +495,14 @@ class NativeWindowLinux : public NativeWindow {
     gtk_window_set_transient_for(GTK_WINDOW(widget_), parent_window);
   }
   NativeWindowHandle GetNativeWindowHandle() const override { return widget_; }
-  void SetProgressBar(double progress, const ProgressState state) override {}
+  void SetProgressBar(double progress, const ProgressState state) override {
+    const bool visible =
+        progress >= 0.0 && state != ProgressState::kNone;
+    const double clamped = visible ? std::clamp(progress, 0.0, 1.0) : 0.0;
+    const bool urgent = state == ProgressState::kError;
+    EmitLauncherProgress(visible, clamped, urgent);
+    progress_visible_ = visible;
+  }
   void SetVisibleOnAllWorkspaces(bool visible, bool visibleOnFullScreen,
                                  bool skipTransformProcessType) override {
     visible_on_all_workspaces_ = visible;
@@ -512,6 +523,62 @@ class NativeWindowLinux : public NativeWindow {
  private:
   static void Unsupported(const char* operation) {
     LOG(WARNING) << "GTK4 Linux capability is unavailable: " << operation;
+  }
+  void ClearProgressBar() {
+    if (progress_visible_) {
+      EmitLauncherProgress(false, 0.0, false);
+      progress_visible_ = false;
+    }
+    g_clear_object(&launcher_bus_);
+  }
+  void EmitLauncherProgress(bool visible, double progress, bool urgent) {
+    if (!launcher_bus_ || g_dbus_connection_is_closed(launcher_bus_)) {
+      g_clear_object(&launcher_bus_);
+      GError* error = nullptr;
+      launcher_bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+      if (error) {
+        g_error_free(error);
+        return;
+      }
+      if (!launcher_bus_) return;
+    }
+    std::string app_name;
+    if (auto* app = Application::Get()) {
+      app_name = app->GetName();
+    }
+    std::string desktop_id;
+    std::string object_suffix;
+    for (unsigned char ch : app_name) {
+      if (std::isalnum(ch)) {
+        const char lower = static_cast<char>(std::tolower(ch));
+        desktop_id.push_back(lower);
+        object_suffix.push_back(lower);
+      } else if (ch == '-' || ch == '_') {
+        desktop_id.push_back(static_cast<char>(ch));
+        object_suffix.push_back('_');
+      }
+    }
+    if (desktop_id.empty()) {
+      desktop_id = "lynxtron";
+      object_suffix = "lynxtron";
+    }
+    const std::string app_uri = "application://" + desktop_id + ".desktop";
+    const std::string obj_path =
+        "/com/canonical/unity/launcherentry/" + object_suffix;
+    GVariantBuilder props;
+    g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&props, "{sv}", "progress",
+                          g_variant_new_double(progress));
+    g_variant_builder_add(&props, "{sv}", "progress-visible",
+                          g_variant_new_boolean(visible ? TRUE : FALSE));
+    if (urgent) {
+      g_variant_builder_add(&props, "{sv}", "urgent",
+                            g_variant_new_boolean(TRUE));
+    }
+    g_dbus_connection_emit_signal(
+        launcher_bus_, nullptr, obj_path.c_str(),
+        "com.canonical.Unity.LauncherEntry", "Update",
+        g_variant_new("(sa{sv})", app_uri.c_str(), &props), nullptr);
   }
   void ClearBackgroundCssProvider() {
     if (!bg_css_provider_) return;
@@ -882,6 +949,8 @@ class NativeWindowLinux : public NativeWindow {
   bool has_pending_position_ = false;
   int pending_x_ = 0;
   int pending_y_ = 0;
+  GDBusConnection* launcher_bus_ = nullptr;
+  bool progress_visible_ = false;
 };
 
 }  // namespace
