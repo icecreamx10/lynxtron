@@ -26,6 +26,13 @@
 #include "shell/common/lynxtron_paths.h"
 #include "shell/common/thread_restrictions.h"
 
+#if LYNXTRON_USE_GTK4
+#include "base/functional/bind.h"
+#include "base/time/time.h"
+#include "platform/embedder/lynx_view_lifetime.h"
+#include "shell/common/linux_desktop.h"
+#endif
+
 namespace lynxtron {
 
 LoginItemSettings::LoginItemSettings() = default;
@@ -45,11 +52,37 @@ namespace {
 // This is important for quitting immediately in the "ready" event, when
 // certain initialization task may still be pending, and quitting at that time
 // could end up with crash on exit.
+#if LYNXTRON_USE_GTK4
+void FinishGtkQuit(base::OnceClosure quit, base::TimeTicks deadline) {
+  if (lynx::embedder::HasPendingGtkViewReleases() &&
+      base::TimeTicks::Now() < deadline) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&FinishGtkQuit, std::move(quit), deadline),
+        base::Milliseconds(5));
+    return;
+  }
+  ShutdownLinuxMenus();
+  std::move(quit).Run();
+}
+#endif
+
 void RunQuitClosure(base::OnceClosure quit) {
   // On Linux/Windows the "ready" event is emitted in "PreMainMessageLoopRun",
   // make sure we quit after message loop has run for once.
+#if LYNXTRON_USE_GTK4
+  // A closed event may queue wrapper destruction after the caller requests
+  // quit. Let that task retire its view, then keep GTK running for JS->UI work
+  // and final disposal before the Node/V8 environment shuts down.
+  const base::TimeTicks deadline = base::TimeTicks::Now() + base::Seconds(5);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([](base::OnceClosure done, base::TimeTicks dl) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&FinishGtkQuit, std::move(done), dl));
+      }, std::move(quit), deadline));
+#else
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
                                                               std::move(quit));
+#endif
 }
 
 }  // namespace

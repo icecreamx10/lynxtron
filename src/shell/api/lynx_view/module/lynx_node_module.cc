@@ -348,11 +348,24 @@ void LynxNodeModule::OnRuntimeReady(Napi::Env env,
                                     const char* url) {}
 
 void LynxNodeModule::OnRuntimeDetach() {
-  lynx_context_.Reset();
   if (env_) {
+    // FreeEnvironment runs native cleanup hooks, but does not emit process.exit.
+    // Preloads use that synchronous event to stop their child processes.
+    auto* isolate = env_->isolate();
+    if (isolate && !isolate->IsExecutionTerminating() &&
+        !node_context_.IsEmpty()) {
+      v8::Isolate::Scope isolate_scope(isolate);
+      v8::HandleScope handle_scope(isolate);
+      v8::Context::Scope context_scope(node_context_.Get(isolate));
+      v8::TryCatch try_catch(isolate);
+      node::EmitProcessExit(env_).FromMaybe(1);
+    }
     node::FreeEnvironment(env_);
     env_ = nullptr;
   }
+  lynx_context_.Reset();
+  node_exports_.Reset();
+  node_context_.Reset();
   if (isolate_data_) {
     node::FreeIsolateData(isolate_data_);
     isolate_data_ = nullptr;

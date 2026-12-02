@@ -27,6 +27,9 @@
 #if ENABLE_HEADLESS
 #include "shell/api/lynx_view/windowless_renderer.h"
 #endif
+#if BUILDFLAG(IS_LINUX) && LYNXTRON_USE_GTK4
+#include "shell/common/linux_desktop.h"
+#endif
 #include "shell/api/lynx_view_state_observer.h"
 #include "shell/api/lynx_window_manager.h"
 #include "shell/app/application.h"
@@ -570,7 +573,11 @@ void LynxWindow::EnsureLynxView(const std::string* testbench_url) {
     builder.SetWindowlessRenderer(CreateWindowlessRenderer());
 #endif
   } else {
+#if BUILDFLAG(IS_LINUX) && LYNXTRON_USE_GTK4
+    builder.SetParent(GetLinuxContentBox(window_.get()));
+#else
     builder.SetParent(window_->GetNativeWindowHandle());
+#endif
   }
 
   if (lynx_view_state_observer_) {

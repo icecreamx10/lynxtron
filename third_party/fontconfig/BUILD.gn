@@ -1,0 +1,10 @@
+# Linux uses the Fontconfig supplied by the GTK runtime/sysroot.
+if (is_linux) {
+  import("//build/config/linux/pkg_config.gni")
+  pkg_config("system_fontconfig") {
+    packages = [ "fontconfig" ]
+  }
+  group("fontconfig") {
+    public_configs = [ ":system_fontconfig" ]
+  }
+}

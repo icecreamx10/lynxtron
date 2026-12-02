@@ -1,0 +1,663 @@
+// Copyright 2026 The Lynxtron Authors. All rights reserved.
+// Licensed under the Apache License Version 2.0 that can be found in the
+// LICENSE file in the root directory of this source tree.
+
+#include <gtk/gtk.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "base/check.h"
+#include "base/logging.h"
+#include "shell/api/api_native_image.h"
+#include "shell/app/native_window.h"
+#include "shell/common/gin_helper/dictionary.h"
+#include "shell/common/linux_desktop.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/image/image.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <gdk/x11/gdkx.h>
+
+namespace lynxtron {
+
+namespace {
+
+std::atomic<uint64_t> g_next_window_css_id{1};
+
+class NativeWindowLinux : public NativeWindow {
+ public:
+  NativeWindowLinux(const gin_helper::Dictionary& options, NativeWindow* parent)
+      : NativeWindow(options, parent),
+        normal_bounds_(0, 0, width(), height()),
+        bounds_(0, 0, width(), height()),
+        css_class_("lynxtron-win-" +
+                   std::to_string(
+                       g_next_window_css_id.fetch_add(1, std::memory_order_relaxed))) {
+    CHECK(EnsureLinuxDesktop())
+        << "Cannot open Linux display; use windowless mode without DISPLAY.";
+    auto_hide_menu_bar_ = options.ValueOrDefault("autoHideMenuBar", false);
+    menu_bar_visible_ = !auto_hide_menu_bar_;
+    widget_ = gtk_window_new();
+    gtk_widget_add_css_class(widget_, css_class_.c_str());
+    auto* content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_window_set_child(GTK_WINDOW(widget_), content);
+    g_object_set_data(G_OBJECT(widget_), "lynxtron-content", content);
+    ApplyLinuxApplicationMenu(this);
+    UpdateMenuBarVisibility();
+    ApplyBackgroundColor();
+    gtk_window_set_default_size(GTK_WINDOW(widget_), width(), height());
+    gtk_window_set_decorated(GTK_WINDOW(widget_), frame());
+    gtk_window_set_resizable(GTK_WINDOW(widget_), resizable());
+    gtk_window_set_modal(GTK_WINDOW(widget_), is_modal());
+    SetParentWindow(parent);
+    // Support Alt-key menu bar toggle when autoHideMenuBar is enabled.
+    menu_key_controller_ = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(menu_key_controller_,
+                                               GTK_PHASE_CAPTURE);
+    g_signal_connect(
+        menu_key_controller_, "key-pressed",
+        G_CALLBACK(+[](GtkEventControllerKey*, guint keyval, guint,
+                       GdkModifierType state, gpointer data) -> gboolean {
+          auto* self = static_cast<NativeWindowLinux*>(data);
+          if (!self->auto_hide_menu_bar_) return FALSE;
+          if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+            const GdkModifierType other = static_cast<GdkModifierType>(
+                state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
+            self->alt_tap_armed_ = (other == 0);
+          } else {
+            self->alt_tap_armed_ = false;
+            if (keyval == GDK_KEY_Escape && self->menu_bar_visible_) {
+              self->menu_bar_visible_ = false;
+              self->UpdateMenuBarVisibility();
+            }
+          }
+          return FALSE;
+        }),
+        this);
+    g_signal_connect(
+        menu_key_controller_, "key-released",
+        G_CALLBACK(+[](GtkEventControllerKey*, guint keyval, guint,
+                       GdkModifierType, gpointer data) {
+          auto* self = static_cast<NativeWindowLinux*>(data);
+          if (!self->auto_hide_menu_bar_ || !self->alt_tap_armed_) return;
+          if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+            self->alt_tap_armed_ = false;
+            self->menu_bar_visible_ = !self->menu_bar_visible_;
+            self->UpdateMenuBarVisibility();
+          }
+        }),
+        this);
+    gtk_widget_add_controller(widget_, menu_key_controller_);
+    g_signal_connect(widget_, "close-request",
+                     G_CALLBACK(+[](GtkWindow*, gpointer data) -> gboolean {
+                       auto* self = static_cast<NativeWindowLinux*>(data);
+                       if (self->closable())
+                         self->NotifyWindowCloseButtonClicked();
+                       return TRUE;
+                     }),
+                     this);
+    g_signal_connect(widget_, "notify::is-active",
+                     G_CALLBACK(+[](GObject*, GParamSpec*, gpointer data) {
+                       auto* self = static_cast<NativeWindowLinux*>(data);
+                       if (self->IsFocused())
+                         self->NotifyWindowFocus();
+                       else
+                         self->NotifyWindowBlur();
+                     }),
+                     this);
+    g_signal_connect(
+        widget_, "realize", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+          auto* self = static_cast<NativeWindowLinux*>(data);
+          self->surface_ = gtk_native_get_surface(GTK_NATIVE(self->widget_));
+          g_signal_connect(
+              self->surface_, "notify::state",
+              G_CALLBACK(+[](GObject*, GParamSpec*, gpointer data) {
+                static_cast<NativeWindowLinux*>(data)->UpdateState();
+              }),
+              data);
+          for (const char* signal : {"notify::width", "notify::height"})
+            g_signal_connect(
+                self->surface_, signal,
+                G_CALLBACK(+[](GObject*, GParamSpec*, gpointer data) {
+                  static_cast<NativeWindowLinux*>(data)->UpdateSize();
+                }),
+                data);
+          if (auto* clock = gdk_surface_get_frame_clock(self->surface_)) {
+            self->frame_clock_ = GDK_FRAME_CLOCK(g_object_ref(clock));
+            g_signal_connect_after(
+                self->frame_clock_, "layout",
+                G_CALLBACK(+[](GdkFrameClock*, gpointer data) {
+                  static_cast<NativeWindowLinux*>(data)->UpdateSize();
+                }),
+                data);
+          }
+          self->ApplyGeometry();
+          self->ApplyWindowIcon();
+        }),
+        this);
+    g_signal_connect(
+        widget_, "unrealize", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+          auto* self = static_cast<NativeWindowLinux*>(data);
+          if (self->frame_clock_) {
+            g_signal_handlers_disconnect_by_data(self->frame_clock_, self);
+            g_clear_object(&self->frame_clock_);
+          }
+          if (self->surface_)
+            g_signal_handlers_disconnect_by_data(self->surface_, self);
+          self->surface_ = nullptr;
+        }),
+        this);
+  }
+
+  ~NativeWindowLinux() override {
+    ClearBackgroundCssProvider();
+    if (frame_clock_) {
+      g_signal_handlers_disconnect_by_data(frame_clock_, this);
+      g_clear_object(&frame_clock_);
+    }
+    if (widget_) {
+      if (menu_key_controller_) {
+        g_signal_handlers_disconnect_by_data(menu_key_controller_, this);
+        menu_key_controller_ = nullptr;
+      }
+      if (surface_) g_signal_handlers_disconnect_by_data(surface_, this);
+      g_signal_handlers_disconnect_by_data(widget_, this);
+      gtk_window_destroy(GTK_WINDOW(widget_));
+    }
+  }
+  void Close() override {
+    if (closable()) NotifyWindowCloseButtonClicked();
+  }
+  void CloseImmediately() override {
+    if (!widget_ || IsClosed()) return;
+    ClearBackgroundCssProvider();
+    auto* widget = widget_;
+    widget_ = nullptr;
+    if (menu_key_controller_) {
+      g_signal_handlers_disconnect_by_data(menu_key_controller_, this);
+      menu_key_controller_ = nullptr;
+    }
+    if (frame_clock_) {
+      g_signal_handlers_disconnect_by_data(frame_clock_, this);
+      g_clear_object(&frame_clock_);
+    }
+    if (surface_) g_signal_handlers_disconnect_by_data(surface_, this);
+    surface_ = nullptr;
+    g_signal_handlers_disconnect_by_data(widget, this);
+    gtk_window_destroy(GTK_WINDOW(widget));
+    NotifyWindowClosed();
+  }
+  void Focus(bool focus) override {
+    if (!widget_) return;
+    if (focus)
+      gtk_window_present(GTK_WINDOW(widget_));
+    else
+      Unsupported("focus(false)");
+  }
+  bool IsFocused() override {
+    return widget_ && gtk_window_is_active(GTK_WINDOW(widget_));
+  }
+  void Show() override {
+    if (!widget_) return;
+    gtk_window_present(GTK_WINDOW(widget_));
+    NotifyWindowShow();
+  }
+  void ShowInactive() override {
+    if (!widget_) return;
+    // Mapping without an activation request lets the compositor choose focus.
+    gtk_widget_set_visible(widget_, TRUE);
+    NotifyWindowShow();
+  }
+  void Hide() override {
+    if (!widget_) return;
+    gtk_widget_set_visible(widget_, FALSE);
+    NotifyWindowHide();
+  }
+  bool IsVisible() override {
+    return widget_ && gtk_widget_get_visible(widget_);
+  }
+  bool IsEnabled() override {
+    return widget_ && gtk_widget_get_sensitive(widget_);
+  }
+  void SetEnabled(bool enable) override {
+    if (widget_) gtk_widget_set_sensitive(widget_, enable);
+  }
+  void Maximize() override {
+    if (widget_) gtk_window_maximize(GTK_WINDOW(widget_));
+  }
+  void Unmaximize() override {
+    if (widget_) gtk_window_unmaximize(GTK_WINDOW(widget_));
+  }
+  bool IsMaximized() const override { return maximized_; }
+  void Minimize() override {
+    if (widget_) gtk_window_minimize(GTK_WINDOW(widget_));
+  }
+  void Restore() override {
+    if (widget_) gtk_window_unminimize(GTK_WINDOW(widget_));
+  }
+  bool IsMinimized() const override { return minimized_; }
+  void SetFullScreen(bool fullscreen) override {
+    if (!widget_ || (fullscreen && !fullscreenable_)) return;
+    if (fullscreen)
+      gtk_window_fullscreen(GTK_WINDOW(widget_));
+    else
+      gtk_window_unfullscreen(GTK_WINDOW(widget_));
+  }
+  bool IsFullscreen() const override { return fullscreen_; }
+  void SetBounds(const gfx::Rect& bounds, bool animate) override {
+    if (!widget_) return;
+    if (bounds.x() || bounds.y()) Unsupported("absolute window positioning");
+    const int w = std::max(1, bounds.width());
+    const int h = std::max(1, bounds.height());
+    gtk_window_set_default_size(GTK_WINDOW(widget_), w, h);
+    if (!gtk_widget_get_mapped(widget_)) {
+      bounds_ = gfx::Rect(0, 0, w, h);
+      normal_bounds_ = bounds_;
+    }
+  }
+  gfx::Rect GetBounds() const override {
+    // GTK4 does not expose global toplevel coordinates on Wayland or X11.
+    if (!widget_ || !gtk_widget_get_mapped(widget_)) {
+      return bounds_;
+    }
+    const int w = gtk_widget_get_width(widget_);
+    const int h = gtk_widget_get_height(widget_);
+    if (w <= 0 || h <= 0) {
+      return bounds_;
+    }
+    return gfx::Rect(0, 0, w, h);
+  }
+  gfx::Size GetContentSize() const override {
+    if (!widget_) return bounds_.size();
+    auto* content =
+        GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-content"));
+    int menu_height = 0;
+    if (auto* menu =
+            GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-menu"));
+        menu && gtk_widget_get_visible(menu))
+      menu_height = gtk_widget_get_height(menu);
+    int width = content ? gtk_widget_get_width(content) : 0;
+    int height = content ? gtk_widget_get_height(content) : 0;
+    if (!gtk_widget_get_mapped(widget_) || width <= 0 || height <= 0) {
+      gtk_window_get_default_size(GTK_WINDOW(widget_), &width, &height);
+      if (width <= 0 || height <= 0) {
+        width = bounds_.width();
+        height = bounds_.height();
+      }
+    }
+    return gfx::Size(std::max(1, width), std::max(1, height - menu_height));
+  }
+  void SetContentSize(const gfx::Size& size, bool) override {
+    if (!widget_) return;
+    int menu_height = 0;
+    if (auto* menu =
+            GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-menu"));
+        menu && gtk_widget_get_visible(menu))
+      menu_height = gtk_widget_get_height(menu);
+    const int w = std::max(1, size.width());
+    const int h = std::max(1, size.height() + menu_height);
+    gtk_window_set_default_size(GTK_WINDOW(widget_), w, h);
+    if (!gtk_widget_get_mapped(widget_)) {
+      bounds_ = gfx::Rect(0, 0, w, h);
+      normal_bounds_ = bounds_;
+    }
+  }
+  gfx::Rect GetContentBounds() const override {
+    return gfx::Rect(gfx::Point(), GetContentSize());
+  }
+  float GetDevicePixelRatio() const override {
+    if (surface_) return gdk_surface_get_scale(surface_);
+    return widget_ ? gtk_widget_get_scale_factor(widget_) : 1.0f;
+  }
+  gfx::Rect GetNormalBounds() const override { return normal_bounds_; }
+  void SetResizable(bool resizable) override {
+    set_resizable(resizable);
+    if (widget_) gtk_window_set_resizable(GTK_WINDOW(widget_), resizable);
+    ApplyFunctions();
+  }
+  void MoveTop() override {
+    if (widget_) gtk_window_present(GTK_WINDOW(widget_));
+  }
+  bool IsResizable() const override { return resizable(); }
+  void SetMovable(bool movable) override {
+    movable_ = movable;
+    ApplyFunctions();
+  }
+  bool IsMovable() const override { return movable_; }
+  void SetMinimizable(bool minimizable) override {
+    set_minimizable(minimizable);
+    ApplyFunctions();
+  }
+  bool IsMinimizable() const override { return minimizable(); }
+  void SetMaximizable(bool maximizable) override {
+    set_maximizable(maximizable);
+    ApplyFunctions();
+  }
+  bool IsMaximizable() const override { return maximizable(); }
+  void SetFullScreenable(bool fullscreenable) override {
+    fullscreenable_ = fullscreenable;
+  }
+  bool IsFullScreenable() const override { return fullscreenable_; }
+  void SetClosable(bool closable) override {
+    set_closable(closable);
+    ApplyFunctions();
+  }
+  bool IsClosable() const override { return closable(); }
+  void SetAlwaysOnTop(ui::ZOrderLevel z_order, const std::string& level,
+                      int relativeLevel) override {
+    Unsupported("always-on-top");
+    z_order_ = ui::ZOrderLevel::kNormal;
+  }
+  ui::ZOrderLevel GetZOrderLevel() const override { return z_order_; }
+  void Center() override { Unsupported("center"); }
+  void SetTitle(const std::string& title) override {
+    title_ = title;
+    if (widget_) gtk_window_set_title(GTK_WINDOW(widget_), title.c_str());
+  }
+  std::string GetTitle() const override { return title_; }
+  void SetIcon(api::NativeImage* icon) override {
+    window_icon_ = icon ? icon->image() : gfx::Image();
+    ApplyWindowIcon();
+  }
+  void SetBackgroundColor(SkColor background_color) override {
+    NativeWindow::SetBackgroundColor(background_color);
+    ApplyBackgroundColor();
+  }
+  void SetAutoHideMenuBar(bool auto_hide) override {
+    auto_hide_menu_bar_ = auto_hide;
+    if (auto_hide) {
+      menu_bar_visible_ = false;
+    } else {
+      menu_bar_visible_ = true;
+    }
+    UpdateMenuBarVisibility();
+  }
+  bool IsMenuBarAutoHide() override { return auto_hide_menu_bar_; }
+  bool IsMenuBarVisible() override {
+    if (!widget_) return menu_bar_visible_;
+    if (auto* menu =
+            GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-menu"))) {
+      return gtk_widget_get_visible(menu);
+    }
+    return menu_bar_visible_;
+  }
+  void FlashFrame(bool flash) override { Unsupported("flashFrame"); }
+  void SetSkipTaskbar(bool skip) override { Unsupported("skipTaskbar"); }
+  void SetExcludedFromShownWindowsMenu(bool excluded) override {
+    excluded_from_shown_windows_menu_ = excluded;
+  }
+  bool IsExcludedFromShownWindowsMenu() override {
+    return excluded_from_shown_windows_menu_;
+  }
+  void SetSimpleFullScreen(bool simple_fullscreen) override {
+    simple_fullscreen_ = simple_fullscreen;
+    SetFullScreen(simple_fullscreen);
+  }
+  bool IsSimpleFullScreen() override { return simple_fullscreen_; }
+  void SetHasShadow(bool has_shadow) override { has_shadow_ = has_shadow; }
+  bool HasShadow() override { return has_shadow_; }
+  void SetOpacity(const double opacity) override {
+    opacity_ = std::clamp(opacity, 0.0, 1.0);
+    if (widget_) gtk_widget_set_opacity(widget_, opacity_);
+  }
+  double GetOpacity() override { return opacity_; }
+  void SetFocusable(bool focusable) override {
+    focusable_ = focusable;
+    if (widget_) gtk_widget_set_focusable(widget_, focusable);
+    if (!focusable) Unsupported("non-activatable toplevel");
+  }
+  bool IsFocusable() const override { return focusable_; }
+  void SetParentWindow(NativeWindow* parent) override {
+    if (!widget_) return;
+    GtkWindow* parent_window = nullptr;
+    if (parent && !parent->IsClosed() && !parent->IsWindowless()) {
+      if (auto* handle = parent->GetNativeWindowHandle();
+          handle && GTK_IS_WINDOW(handle)) {
+        parent_window = GTK_WINDOW(handle);
+      }
+    }
+    gtk_window_set_transient_for(GTK_WINDOW(widget_), parent_window);
+  }
+  NativeWindowHandle GetNativeWindowHandle() const override { return widget_; }
+  void SetProgressBar(double progress, const ProgressState state) override {}
+  void SetVisibleOnAllWorkspaces(bool visible, bool visibleOnFullScreen,
+                                 bool skipTransformProcessType) override {
+    Unsupported("visibleOnAllWorkspaces");
+    visible_on_all_workspaces_ = false;
+  }
+  bool IsVisibleOnAllWorkspaces() override {
+    return visible_on_all_workspaces_;
+  }
+
+  void SetSizeConstraints(const SizeConstraints& constraints) override {
+    NativeWindow::SetSizeConstraints(constraints);
+    ApplyGeometry();
+  }
+
+ private:
+  static void Unsupported(const char* operation) {
+    LOG(WARNING) << "GTK4 Linux capability is unavailable: " << operation;
+  }
+  void ClearBackgroundCssProvider() {
+    if (!bg_css_provider_) return;
+    if (auto* display = bg_css_display_ ? bg_css_display_ : gdk_display_get_default()) {
+      gtk_style_context_remove_provider_for_display(
+          display, GTK_STYLE_PROVIDER(bg_css_provider_));
+    }
+    bg_css_display_ = nullptr;
+    g_clear_object(&bg_css_provider_);
+  }
+  void ApplyBackgroundColor() {
+    if (!widget_) return;
+    auto* display = gtk_widget_get_display(widget_);
+    if (!display) return;
+    if (!bg_css_provider_) {
+      bg_css_provider_ = gtk_css_provider_new();
+      bg_css_display_ = display;
+      gtk_style_context_add_provider_for_display(
+          display, GTK_STYLE_PROVIDER(bg_css_provider_),
+          GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    std::string css;
+    if (transparent()) {
+      css = "window." + css_class_ +
+            " { background-color: transparent; background-image: none; }\n";
+    } else {
+      const SkColor color = GetBackgroundColor();
+      const unsigned r = SkColorGetR(color);
+      const unsigned g = SkColorGetG(color);
+      const unsigned b = SkColorGetB(color);
+      const unsigned a = SkColorGetA(color);
+      const double alpha = static_cast<double>(a) / 255.0;
+      const double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+      const bool is_dark = (a > 0 && lum < 0.5);
+      char rgba[64];
+      std::snprintf(rgba, sizeof(rgba), "rgba(%u, %u, %u, %.3f)", r, g, b, alpha);
+      const char* fg = is_dark ? "#e6e9f2" : "#182026";
+      const char* hover =
+          is_dark ? "rgba(255, 255, 255, 0.10)" : "rgba(0, 0, 0, 0.08)";
+      css = "window." + css_class_ + " { background-color: " + rgba +
+            "; background-image: none; }\n"
+            "window." +
+            css_class_ + " popovermenubar { background-color: " + rgba +
+            "; color: " + fg + "; border-bottom: 1px solid " + hover + "; }\n"
+            "window." +
+            css_class_ + " popovermenubar > item { color: " + fg + "; }\n"
+            "window." +
+            css_class_ +
+            " popovermenubar > item:hover, window." + css_class_ +
+            " popovermenubar > item:selected { background-color: " + hover +
+            "; }\n";
+      if (auto* settings = gtk_settings_get_for_display(display)) {
+        g_object_set(settings, "gtk-application-prefer-dark-theme",
+                     is_dark ? TRUE : FALSE, nullptr);
+      }
+    }
+    gtk_css_provider_load_from_string(bg_css_provider_, css.c_str());
+  }
+  void ApplyWindowIcon() {
+    if (!surface_ || !GDK_IS_X11_SURFACE(surface_)) return;
+    auto* display = gdk_surface_get_display(surface_);
+    if (!display || !GDK_IS_X11_DISPLAY(display)) return;
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    Display* xdisplay = gdk_x11_display_get_xdisplay(display);
+    ::Window xid = gdk_x11_surface_get_xid(surface_);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    if (!xdisplay || !xid) return;
+    Atom net_wm_icon = XInternAtom(xdisplay, "_NET_WM_ICON", False);
+    if (window_icon_.IsEmpty()) {
+      XDeleteProperty(xdisplay, xid, net_wm_icon);
+      return;
+    }
+    const SkBitmap* bitmap = window_icon_.ToSkBitmap();
+    if (!bitmap || bitmap->width() <= 0 || bitmap->height() <= 0 ||
+        bitmap->width() > 1024 || bitmap->height() > 1024) {
+      return;
+    }
+    const int w = bitmap->width();
+    const int h = bitmap->height();
+    std::vector<unsigned long> data;
+    data.reserve(2 + static_cast<size_t>(w) * h);
+    data.push_back(static_cast<unsigned long>(w));
+    data.push_back(static_cast<unsigned long>(h));
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const SkColor c = bitmap->getColor(x, y);
+        const unsigned long argb =
+            (static_cast<unsigned long>(SkColorGetA(c)) << 24) |
+            (static_cast<unsigned long>(SkColorGetR(c)) << 16) |
+            (static_cast<unsigned long>(SkColorGetG(c)) << 8) |
+            static_cast<unsigned long>(SkColorGetB(c));
+        data.push_back(argb);
+      }
+    }
+    XChangeProperty(xdisplay, xid, net_wm_icon, XA_CARDINAL, 32,
+                    PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(data.data()),
+                    static_cast<int>(data.size()));
+    XFlush(xdisplay);
+  }
+  void UpdateMenuBarVisibility() {
+    if (!widget_) return;
+    if (auto* menu =
+            GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-menu"))) {
+      gtk_widget_set_visible(menu, menu_bar_visible_);
+    }
+  }
+  void ApplyFunctions() {
+    // GTK/GDK exposes resizability and deletability, not per-WM move/minimize
+    // controls.
+    if (surface_)
+      gdk_toplevel_set_deletable(GDK_TOPLEVEL(surface_), closable());
+  }
+  void ApplyGeometry() {
+    if (!widget_) return;
+    auto constraints = GetSizeConstraints();
+    auto min = constraints.GetMinimumSize();
+    auto* content =
+        GTK_WIDGET(g_object_get_data(G_OBJECT(widget_), "lynxtron-content"));
+    if (content) {
+      gtk_widget_set_size_request(
+          content, constraints.HasMinimumSize() ? min.width() : -1,
+          constraints.HasMinimumSize() ? min.height() : -1);
+    }
+    if (constraints.HasMaximumSize()) Unsupported("maximum size constraint");
+    ApplyFunctions();
+  }
+  void UpdateSize() {
+    auto current = GetBounds();
+    if (current.size() == bounds_.size()) return;
+    bounds_ = current;
+    if (!maximized_ && !fullscreen_) normal_bounds_ = current;
+    NotifyWindowResize();
+    NotifyWindowResized();
+  }
+  void UpdateState() {
+    auto state = gdk_toplevel_get_state(GDK_TOPLEVEL(surface_));
+    bool maximized = state & GDK_TOPLEVEL_STATE_MAXIMIZED;
+    bool minimized = state & GDK_TOPLEVEL_STATE_MINIMIZED;
+    bool fullscreen = state & GDK_TOPLEVEL_STATE_FULLSCREEN;
+    if (maximized_ != maximized) {
+      maximized_ = maximized;
+      if (maximized)
+        NotifyWindowMaximize();
+      else
+        NotifyWindowUnmaximize();
+    }
+    if (minimized_ != minimized) {
+      minimized_ = minimized;
+      if (minimized)
+        NotifyWindowMinimize();
+      else
+        NotifyWindowRestore();
+    }
+    if (fullscreen_ != fullscreen) {
+      fullscreen_ = fullscreen;
+      if (fullscreen)
+        NotifyWindowEnterFullScreen();
+      else
+        NotifyWindowLeaveFullScreen();
+    }
+  }
+  gfx::Rect ContentBoundsToWindowBounds(
+      const gfx::Rect& bounds) const override {
+    auto outer = GetBounds();
+    auto content = GetContentBounds();
+    return gfx::Rect(bounds.x() - content.x() + outer.x(),
+                     bounds.y() - content.y() + outer.y(),
+                     bounds.width() - content.width() + outer.width(),
+                     bounds.height() - content.height() + outer.height());
+  }
+  gfx::Rect WindowBoundsToContentBounds(
+      const gfx::Rect& bounds) const override {
+    auto outer = GetBounds();
+    auto content = GetContentBounds();
+    return gfx::Rect(
+        bounds.x() - outer.x() + content.x(),
+        bounds.y() - outer.y() + content.y(),
+        std::max(1, bounds.width() - outer.width() + content.width()),
+        std::max(1, bounds.height() - outer.height() + content.height()));
+  }
+
+  GtkWidget* widget_ = nullptr;
+  GdkSurface* surface_ = nullptr;
+  GdkFrameClock* frame_clock_ = nullptr;
+  GtkEventController* menu_key_controller_ = nullptr;
+  GtkCssProvider* bg_css_provider_ = nullptr;
+  GdkDisplay* bg_css_display_ = nullptr;
+  std::string css_class_;
+  gfx::Image window_icon_;
+  bool auto_hide_menu_bar_ = false;
+  bool menu_bar_visible_ = true;
+  bool alt_tap_armed_ = false;
+  gfx::Rect normal_bounds_;
+  gfx::Rect bounds_;
+  std::string title_;
+  ui::ZOrderLevel z_order_ = ui::ZOrderLevel::kNormal;
+  double opacity_ = 1.0;
+  bool maximized_ = false;
+  bool minimized_ = false;
+  bool fullscreen_ = false;
+  bool movable_ = true;
+  bool fullscreenable_ = true;
+  bool excluded_from_shown_windows_menu_ = false;
+  bool simple_fullscreen_ = false;
+  bool has_shadow_ = true;
+  bool focusable_ = true;
+  bool visible_on_all_workspaces_ = false;
+};
+
+}  // namespace
+
+NativeWindow* NativeWindow::Create(const gin_helper::Dictionary& options,
+                                   NativeWindow* parent) {
+  return new NativeWindowLinux(options, parent);
+}
+
+}  // namespace lynxtron
