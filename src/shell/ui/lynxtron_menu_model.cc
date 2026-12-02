@@ -148,6 +148,11 @@ void LynxtronMenuModel::InsertSubMenuAt(size_t index,
   InsertItem(std::move(item), index);
 }
 
+void LynxtronMenuModel::RemoveItemAt(size_t index) {
+  CHECK_LT(index, items_.size());
+  items_.erase(items_.begin() + index);
+}
+
 void LynxtronMenuModel::Clear() {
   items_.clear();
 }

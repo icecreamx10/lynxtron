@@ -3,6 +3,7 @@
 # LICENSE file in the root directory of this source tree.
 import("//build/config/win/manifest.gni")
 import("//lynx/config.gni")
+import("//lynx/clay/common/config.gni")
 import("//lynx/core/Lynx.gni")
 import("//testing/test.gni")
 import("//tools/v8_context_snapshot/v8_context_snapshot.gni")
@@ -14,6 +15,29 @@ import("build/templated_file.gni")
 import("build/tsc.gni")
 import("build/webpack/webpack.gni")
 import("lynxtron_extra.gni")
+
+_lynxtron_use_gtk4 = is_linux && defined(enable_lynx_gtk) && enable_lynx_gtk
+
+if (is_linux) {
+  import("//build/config/linux/gtk/gtk.gni")
+  import("//build/config/linux/pkg_config.gni")
+  assert(
+      is_headless || _lynxtron_use_gtk4,
+      "Linux native windows require the GTK host or the windowless renderer bridge")
+  if (_lynxtron_use_gtk4) {
+    pkg_config("linux_desktop") {
+      assert(enable_skity && !use_gtk,
+             "GTK4 host requires Skity and disables Chromium GTK3 integration")
+      packages = [
+        "gtk4 >= 4.22",
+        "gio-unix-2.0",
+        "epoxy",
+        "xscrnsaver",
+        "x11",
+      ]
+    }
+  }
+}
 
 if (is_mac) {
   import("//build/apple/templates/xib.gni")
@@ -69,6 +93,11 @@ config("lynxtron_lib_config") {
     "ENABLE_HEADLESS=${is_headless}",
     "ENABLE_TESTBENCH_REPLAY=${enable_lynxtron_mac_testbench_replay}",
   ]
+  if (_lynxtron_use_gtk4) {
+    defines += [ "LYNXTRON_USE_GTK4=1" ]
+  } else {
+    defines += [ "LYNXTRON_USE_GTK4=0" ]
+  }
   if (is_mac && is_mas_build) {
     defines += [ "MAS_BUILD" ]
   }
@@ -214,6 +243,7 @@ webpack_build("lynxtron_browser_bundle") {
   # deps = [ ":build_lynxtron_definitions" ]
 
   inputs = browser_bundle_deps + lynxtron_lib_browser_module_list_path
+  inputs += [ "lib/browser/api/lynx-http-client.ts" ]
 
   if (!is_mas_build) {
     foreach(p, lynxtron_lib_browser_module_list_path) {
@@ -723,15 +753,32 @@ source_set("lynxtron_lib") {
   }
 
   if (is_linux) {
+    if (_lynxtron_use_gtk4) {
+      configs += [ ":linux_desktop" ]
+      sources += [
+        "shell/api/api_clipboard_gtk4_linux.cc",
+        "shell/api/api_menu_gtk4_linux.cc",
+        "shell/api/native_window_gtk4_linux.cc",
+        "shell/api/ui/file_dialog_gtk4_linux.cc",
+        "shell/api/ui/message_box_gtk4_linux.cc",
+        "shell/app/icon_manager_gtk4_linux.cc",
+        "shell/common/linux_desktop_gtk4.cc",
+        "shell/common/linux_screen_gtk4.cc",
+      ]
+    } else {
+      sources += [
+        "shell/api/api_menu_linux.cc",
+        "shell/api/native_window_linux.cc",
+        "shell/api/ui/file_dialog_linux.cc",
+        "shell/api/ui/message_box_linux.cc",
+        "shell/app/icon_manager_linux.cc",
+      ]
+    }
     sources += [
-      "shell/api/api_menu_linux.cc",
+      "shell/common/linux_desktop.h",
       "shell/api/api_native_image_linux.cc",
       "shell/api/api_power_monitor_linux.cc",
-      "shell/api/native_window_linux.cc",
-      "shell/api/ui/file_dialog_linux.cc",
-      "shell/api/ui/message_box_linux.cc",
       "shell/app/application_linux.cc",
-      "shell/app/icon_manager_linux.cc",
       "shell/app/relauncher_linux.cc",
       "shell/common/application_info_linux.cc",
       "shell/common/node_bindings_linux.cc",

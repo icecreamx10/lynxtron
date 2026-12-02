@@ -18,6 +18,9 @@
 #include "ui/display/screen.h"
 
 namespace lynxtron::api {
+#if BUILDFLAG(IS_LINUX)
+bool LinuxOnBatteryPower(const PowerMonitor*);
+#endif
 
 gin::DeprecatedWrapperInfo PowerMonitor::kWrapperInfo = {
     gin::kEmbedderNativeGin};
@@ -37,16 +40,23 @@ PowerMonitor::PowerMonitor(v8::Isolate* isolate) {
   }
 #endif
 
+#if !BUILDFLAG(IS_LINUX)
+  // Linux receives its actual state and transitions from UPower/logind. The
+  // Chromium Linux device source is a stub reporting external power, including
+  // an initial notification that must not become a spurious on-ac event.
   base::PowerMonitor::GetInstance()->AddPowerStateObserver(this);
   base::PowerMonitor::GetInstance()->AddPowerSuspendObserver(this);
+#endif
 
   InitPlatformSpecificMonitors();
 }
 
 PowerMonitor::~PowerMonitor() {
   ShutdownPlatformSpecificMonitors();
+#if !BUILDFLAG(IS_LINUX)
   base::PowerMonitor::GetInstance()->RemovePowerStateObserver(this);
   base::PowerMonitor::GetInstance()->RemovePowerSuspendObserver(this);
+#endif
 }
 
 // static
@@ -90,11 +100,15 @@ int PowerMonitor::GetSystemIdleTime() const {
 }
 
 bool PowerMonitor::IsOnBatteryPower() const {
+#if BUILDFLAG(IS_LINUX)
+  return LinuxOnBatteryPower(this);
+#else
   auto* power_monitor = base::PowerMonitor::GetInstance();
   if (!power_monitor->IsInitialized()) {
     return false;
   }
   return power_monitor->IsOnBatteryPower();
+#endif
 }
 
 bool PowerMonitor::GetOnBatteryPower() const {

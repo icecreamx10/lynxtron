@@ -107,6 +107,7 @@ class LynxtronMenuModel {
                        const std::u16string& label,
                        LynxtronMenuModel* model);
 
+  void RemoveItemAt(size_t index);
   void Clear();
 
   size_t GetItemCount() const;

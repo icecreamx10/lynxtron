@@ -49,7 +49,7 @@ class Menu : public gin_helper::DeprecatedWrappable<Menu>,
   static void FillObjectTemplate(v8::Isolate*, v8::Local<v8::ObjectTemplate>);
   static const char* GetClassName() { return "Menu"; }
 
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || (BUILDFLAG(IS_LINUX) && LYNXTRON_USE_GTK4)
   static void SetApplicationMenu(Menu* menu);
 #endif
 #if BUILDFLAG(IS_MAC)
@@ -58,6 +58,11 @@ class Menu : public gin_helper::DeprecatedWrappable<Menu>,
 #if BUILDFLAG(IS_WIN)
   static bool ExecuteCommandFromApplicationMenu(int command_id,
                                                 int event_flags);
+#endif
+
+  void NotifyMenuChanged();
+#if BUILDFLAG(IS_LINUX) && LYNXTRON_USE_GTK4
+  void RemoveItemAt(int index);
 #endif
 
   LynxtronMenuModel* model() const { return model_.get(); }
