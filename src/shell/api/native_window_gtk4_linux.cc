@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -18,10 +20,12 @@
 #include "shell/common/linux_desktop.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/image/image.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <gdk/x11/gdkx.h>
 
 namespace lynxtron {
@@ -133,12 +137,22 @@ class NativeWindowLinux : public NativeWindow {
             g_signal_connect_after(
                 self->frame_clock_, "layout",
                 G_CALLBACK(+[](GdkFrameClock*, gpointer data) {
-                  static_cast<NativeWindowLinux*>(data)->UpdateSize();
+                  auto* win = static_cast<NativeWindowLinux*>(data);
+                  win->UpdateSize();
+                  if (win->GetSizeConstraints().HasMaximumSize()) {
+                    win->ApplyX11SizeHints(win->GetSizeConstraints());
+                  }
                 }),
                 data);
           }
           self->ApplyGeometry();
           self->ApplyWindowIcon();
+          self->ApplyX11InitialProperties();
+        }),
+        this);
+    g_signal_connect(
+        widget_, "map", G_CALLBACK(+[](GtkWidget*, gpointer data) {
+          static_cast<NativeWindowLinux*>(data)->ApplyX11MappedProperties();
         }),
         this);
     g_signal_connect(
@@ -252,17 +266,32 @@ class NativeWindowLinux : public NativeWindow {
   bool IsFullscreen() const override { return fullscreen_; }
   void SetBounds(const gfx::Rect& bounds, bool animate) override {
     if (!widget_) return;
-    if (bounds.x() || bounds.y()) Unsupported("absolute window positioning");
     const int w = std::max(1, bounds.width());
     const int h = std::max(1, bounds.height());
     gtk_window_set_default_size(GTK_WINDOW(widget_), w, h);
+    const bool position_changed =
+        (bounds.x() != bounds_.x() || bounds.y() != bounds_.y() ||
+         bounds.x() != 0 || bounds.y() != 0);
     if (!gtk_widget_get_mapped(widget_)) {
-      bounds_ = gfx::Rect(0, 0, w, h);
+      bounds_ = gfx::Rect(bounds.x(), bounds.y(), w, h);
       normal_bounds_ = bounds_;
+      if (position_changed) {
+        pending_x_ = bounds.x();
+        pending_y_ = bounds.y();
+        has_pending_position_ = true;
+      }
+      return;
+    }
+    if (position_changed) {
+      if (MoveX11Window(bounds.x(), bounds.y())) {
+        bounds_.set_origin(gfx::Point(bounds.x(), bounds.y()));
+        if (!maximized_ && !fullscreen_) normal_bounds_.set_origin(bounds_.origin());
+      } else {
+        Unsupported("absolute window positioning");
+      }
     }
   }
   gfx::Rect GetBounds() const override {
-    // GTK4 does not expose global toplevel coordinates on Wayland or X11.
     if (!widget_ || !gtk_widget_get_mapped(widget_)) {
       return bounds_;
     }
@@ -270,6 +299,11 @@ class NativeWindowLinux : public NativeWindow {
     const int h = gtk_widget_get_height(widget_);
     if (w <= 0 || h <= 0) {
       return bounds_;
+    }
+    int x = 0;
+    int y = 0;
+    if (QueryX11Position(&x, &y)) {
+      return gfx::Rect(x, y, w, h);
     }
     return gfx::Rect(0, 0, w, h);
   }
@@ -351,11 +385,33 @@ class NativeWindowLinux : public NativeWindow {
   bool IsClosable() const override { return closable(); }
   void SetAlwaysOnTop(ui::ZOrderLevel z_order, const std::string& level,
                       int relativeLevel) override {
-    Unsupported("always-on-top");
-    z_order_ = ui::ZOrderLevel::kNormal;
+    const ui::ZOrderLevel previous = z_order_;
+    z_order_ = z_order;
+    const bool above = z_order_ != ui::ZOrderLevel::kNormal;
+    if (surface_ && !SetEwmhState("_NET_WM_STATE_ABOVE", above)) {
+      Unsupported("always-on-top");
+      z_order_ = ui::ZOrderLevel::kNormal;
+      return;
+    }
+    if (previous != z_order_) {
+      NotifyWindowAlwaysOnTopChanged();
+    }
   }
   ui::ZOrderLevel GetZOrderLevel() const override { return z_order_; }
-  void Center() override { Unsupported("center"); }
+  void Center() override {
+    if (!widget_) return;
+    gfx::Rect work_area(0, 0, 1280, 800);
+    if (auto* screen = display::Screen::Get()) {
+      work_area = screen->GetPrimaryDisplay().work_area();
+      if (work_area.IsEmpty()) {
+        work_area = screen->GetPrimaryDisplay().bounds();
+      }
+    }
+    const gfx::Rect current = GetBounds();
+    const int x = work_area.x() + std::max(0, (work_area.width() - current.width()) / 2);
+    const int y = work_area.y() + std::max(0, (work_area.height() - current.height()) / 2);
+    SetBounds(gfx::Rect(x, y, current.width(), current.height()), false);
+  }
   void SetTitle(const std::string& title) override {
     title_ = title;
     if (widget_) gtk_window_set_title(GTK_WINDOW(widget_), title.c_str());
@@ -387,8 +443,18 @@ class NativeWindowLinux : public NativeWindow {
     }
     return menu_bar_visible_;
   }
-  void FlashFrame(bool flash) override { Unsupported("flashFrame"); }
-  void SetSkipTaskbar(bool skip) override { Unsupported("skipTaskbar"); }
+  void FlashFrame(bool flash) override {
+    flash_frame_ = flash;
+    if (surface_ && !SetEwmhState("_NET_WM_STATE_DEMANDS_ATTENTION", flash)) {
+      Unsupported("flashFrame");
+    }
+  }
+  void SetSkipTaskbar(bool skip) override {
+    skip_taskbar_ = skip;
+    if (surface_ && !SetEwmhState("_NET_WM_STATE_SKIP_TASKBAR", skip)) {
+      Unsupported("skipTaskbar");
+    }
+  }
   void SetExcludedFromShownWindowsMenu(bool excluded) override {
     excluded_from_shown_windows_menu_ = excluded;
   }
@@ -428,8 +494,11 @@ class NativeWindowLinux : public NativeWindow {
   void SetProgressBar(double progress, const ProgressState state) override {}
   void SetVisibleOnAllWorkspaces(bool visible, bool visibleOnFullScreen,
                                  bool skipTransformProcessType) override {
-    Unsupported("visibleOnAllWorkspaces");
-    visible_on_all_workspaces_ = false;
+    visible_on_all_workspaces_ = visible;
+    if (surface_ && !SetEwmhState("_NET_WM_STATE_STICKY", visible)) {
+      Unsupported("visibleOnAllWorkspaces");
+      visible_on_all_workspaces_ = false;
+    }
   }
   bool IsVisibleOnAllWorkspaces() override {
     return visible_on_all_workspaces_;
@@ -501,15 +570,166 @@ class NativeWindowLinux : public NativeWindow {
     }
     gtk_css_provider_load_from_string(bg_css_provider_, css.c_str());
   }
-  void ApplyWindowIcon() {
-    if (!surface_ || !GDK_IS_X11_SURFACE(surface_)) return;
+  bool GetX11Window(Display** out_display, ::Window* out_xid) const {
+    if (!surface_ || !GDK_IS_X11_SURFACE(surface_)) return false;
     auto* display = gdk_surface_get_display(surface_);
-    if (!display || !GDK_IS_X11_DISPLAY(display)) return;
+    if (!display || !GDK_IS_X11_DISPLAY(display)) return false;
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     Display* xdisplay = gdk_x11_display_get_xdisplay(display);
     ::Window xid = gdk_x11_surface_get_xid(surface_);
     G_GNUC_END_IGNORE_DEPRECATIONS
-    if (!xdisplay || !xid) return;
+    if (!xdisplay || !xid) return false;
+    *out_display = xdisplay;
+    *out_xid = xid;
+    return true;
+  }
+  bool MoveX11Window(int x, int y) const {
+    Display* xdisplay = nullptr;
+    ::Window xid = 0;
+    if (!GetX11Window(&xdisplay, &xid)) return false;
+    XMoveWindow(xdisplay, xid, x, y);
+    XFlush(xdisplay);
+    return true;
+  }
+  bool QueryX11Position(int* out_x, int* out_y) const {
+    Display* xdisplay = nullptr;
+    ::Window xid = 0;
+    if (!GetX11Window(&xdisplay, &xid)) return false;
+    int rx = 0;
+    int ry = 0;
+    ::Window child = 0;
+    if (!XTranslateCoordinates(xdisplay, xid, DefaultRootWindow(xdisplay), 0, 0,
+                               &rx, &ry, &child)) {
+      return false;
+    }
+    *out_x = rx;
+    *out_y = ry;
+    return true;
+  }
+  bool SetEwmhState(const char* atom_name, bool enable) const {
+    Display* xdisplay = nullptr;
+    ::Window xid = 0;
+    if (!GetX11Window(&xdisplay, &xid)) return false;
+    Atom wm_state = XInternAtom(xdisplay, "_NET_WM_STATE", False);
+    Atom state_atom = XInternAtom(xdisplay, atom_name, False);
+    if (!widget_ || !gtk_widget_get_mapped(widget_)) {
+      // Update _NET_WM_STATE property directly before initial map.
+      Atom actual_type = 0;
+      int actual_format = 0;
+      unsigned long nitems = 0;
+      unsigned long bytes_after = 0;
+      unsigned char* prop = nullptr;
+      std::vector<Atom> atoms;
+      if (XGetWindowProperty(xdisplay, xid, wm_state, 0, 64, False, XA_ATOM,
+                             &actual_type, &actual_format, &nitems,
+                             &bytes_after, &prop) == Success &&
+          prop) {
+        if (actual_type == XA_ATOM && actual_format == 32) {
+          auto* existing = reinterpret_cast<Atom*>(prop);
+          atoms.assign(existing, existing + nitems);
+        }
+        XFree(prop);
+      }
+      auto it = std::find(atoms.begin(), atoms.end(), state_atom);
+      if (enable && it == atoms.end()) {
+        atoms.push_back(state_atom);
+      } else if (!enable && it != atoms.end()) {
+        atoms.erase(it);
+      }
+      if (atoms.empty()) {
+        XDeleteProperty(xdisplay, xid, wm_state);
+      } else {
+        XChangeProperty(xdisplay, xid, wm_state, XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(atoms.data()),
+                        static_cast<int>(atoms.size()));
+      }
+      XFlush(xdisplay);
+      return true;
+    }
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = xid;
+    ev.xclient.message_type = wm_state;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = enable ? 1 : 0;  // _NET_WM_STATE_ADD / REMOVE
+    ev.xclient.data.l[1] = static_cast<long>(state_atom);
+    ev.xclient.data.l[2] = 0;
+    ev.xclient.data.l[3] = 1;  // source indication: normal application
+    XSendEvent(xdisplay, DefaultRootWindow(xdisplay), False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(xdisplay);
+    return true;
+  }
+  bool ApplyX11SizeHints(const SizeConstraints& constraints) const {
+    Display* xdisplay = nullptr;
+    ::Window xid = 0;
+    if (!GetX11Window(&xdisplay, &xid)) return false;
+    XSizeHints* hints = XAllocSizeHints();
+    if (!hints) return false;
+    long supplied = 0;
+    XGetWMNormalHints(xdisplay, xid, hints, &supplied);
+    if (constraints.HasMinimumSize()) {
+      const gfx::Size min = constraints.GetMinimumSize();
+      hints->flags |= PMinSize;
+      hints->min_width = std::max(1, min.width());
+      hints->min_height = std::max(1, min.height());
+    } else {
+      hints->flags &= ~PMinSize;
+    }
+    if (constraints.HasMaximumSize()) {
+      const gfx::Size max = constraints.GetMaximumSize();
+      hints->flags |= PMaxSize;
+      hints->max_width = max.width() > 0 ? max.width() : INT_MAX;
+      hints->max_height = max.height() > 0 ? max.height() : INT_MAX;
+    } else {
+      hints->flags &= ~PMaxSize;
+    }
+    XSetWMNormalHints(xdisplay, xid, hints);
+    XFree(hints);
+    XFlush(xdisplay);
+    return true;
+  }
+  void ApplyX11InitialProperties() {
+    if (z_order_ != ui::ZOrderLevel::kNormal) {
+      SetEwmhState("_NET_WM_STATE_ABOVE", true);
+    }
+    if (skip_taskbar_) {
+      SetEwmhState("_NET_WM_STATE_SKIP_TASKBAR", true);
+    }
+    if (visible_on_all_workspaces_) {
+      SetEwmhState("_NET_WM_STATE_STICKY", true);
+    }
+    if (flash_frame_) {
+      SetEwmhState("_NET_WM_STATE_DEMANDS_ATTENTION", true);
+    }
+    if (has_pending_position_) {
+      MoveX11Window(pending_x_, pending_y_);
+    }
+  }
+  void ApplyX11MappedProperties() {
+    ApplyX11SizeHints(GetSizeConstraints());
+    if (z_order_ != ui::ZOrderLevel::kNormal) {
+      SetEwmhState("_NET_WM_STATE_ABOVE", true);
+    }
+    if (skip_taskbar_) {
+      SetEwmhState("_NET_WM_STATE_SKIP_TASKBAR", true);
+    }
+    if (visible_on_all_workspaces_) {
+      SetEwmhState("_NET_WM_STATE_STICKY", true);
+    }
+    if (flash_frame_) {
+      SetEwmhState("_NET_WM_STATE_DEMANDS_ATTENTION", true);
+    }
+    if (has_pending_position_) {
+      MoveX11Window(pending_x_, pending_y_);
+      has_pending_position_ = false;
+    }
+  }
+  void ApplyWindowIcon() {
+    Display* xdisplay = nullptr;
+    ::Window xid = 0;
+    if (!GetX11Window(&xdisplay, &xid)) return;
     Atom net_wm_icon = XInternAtom(xdisplay, "_NET_WM_ICON", False);
     if (window_icon_.IsEmpty()) {
       XDeleteProperty(xdisplay, xid, net_wm_icon);
@@ -567,7 +787,13 @@ class NativeWindowLinux : public NativeWindow {
           content, constraints.HasMinimumSize() ? min.width() : -1,
           constraints.HasMinimumSize() ? min.height() : -1);
     }
-    if (constraints.HasMaximumSize()) Unsupported("maximum size constraint");
+    if (constraints.HasMaximumSize()) {
+      if (surface_ && !ApplyX11SizeHints(constraints)) {
+        Unsupported("maximum size constraint");
+      }
+    } else if (surface_) {
+      ApplyX11SizeHints(constraints);
+    }
     ApplyFunctions();
   }
   void UpdateSize() {
@@ -651,6 +877,11 @@ class NativeWindowLinux : public NativeWindow {
   bool has_shadow_ = true;
   bool focusable_ = true;
   bool visible_on_all_workspaces_ = false;
+  bool skip_taskbar_ = false;
+  bool flash_frame_ = false;
+  bool has_pending_position_ = false;
+  int pending_x_ = 0;
+  int pending_y_ = 0;
 };
 
 }  // namespace
