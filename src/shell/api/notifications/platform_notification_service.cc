@@ -18,6 +18,10 @@
 #include "shell/api/notifications/notification_platform_bridge_win.h"
 #endif
 
+#if BUILDFLAG(IS_LINUX) && defined(LYNXTRON_USE_GTK4) && LYNXTRON_USE_GTK4
+#include "shell/api/notifications/notification_platform_bridge_linux.h"
+#endif
+
 namespace lynxtron {
 
 // static
@@ -28,6 +32,8 @@ PlatformNotificationService* PlatformNotificationService::GetInstance() {
     instance.reset(new NotificationPlatformBridgeMac());
 #elif BUILDFLAG(IS_WIN)
     instance.reset(new NotificationPlatformBridgeWin());
+#elif BUILDFLAG(IS_LINUX) && defined(LYNXTRON_USE_GTK4) && LYNXTRON_USE_GTK4
+    instance.reset(new NotificationPlatformBridgeLinux());
 #else
     // TODO: Implement for other platforms
 #endif

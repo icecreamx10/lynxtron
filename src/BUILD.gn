@@ -759,6 +759,8 @@ source_set("lynxtron_lib") {
         "shell/api/api_clipboard_gtk4_linux.cc",
         "shell/api/api_menu_gtk4_linux.cc",
         "shell/api/native_window_gtk4_linux.cc",
+        "shell/api/notifications/notification_platform_bridge_linux.cc",
+        "shell/api/notifications/notification_platform_bridge_linux.h",
         "shell/api/ui/file_dialog_gtk4_linux.cc",
         "shell/api/ui/message_box_gtk4_linux.cc",
         "shell/app/icon_manager_gtk4_linux.cc",
